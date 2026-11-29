@@ -61,8 +61,10 @@ class PendingAction:
 class StateHub:
     """Canonical live UI state shared across all connected desktop clients and services."""
 
-    def __init__(self, store: Os1Store) -> None:
+    def __init__(self, store: Os1Store, *, her_computer_online: bool = False) -> None:
         self.store = store
+        # Her Computer (Paper 10) has a VNC upstream: the Orgo VM's websockify or a local OS1_VNC_UPSTREAM_WS.
+        self.her_computer_online = her_computer_online
         self.clients: set[WebSocket] = set()
         self.active_surface: str = "conversation"
         self.mood: dict[str, Any] = {"warmth": 0.45, "pace": 0.45, "overwhelm": 0.15, "compactMode": False}
@@ -162,7 +164,7 @@ class StateHub:
                 "recentActivity": self.store.list_activity(source="your_computer", limit=15),
             },
             "herComputer": {
-                "online": True,
+                "online": self.her_computer_online,
                 "resolution": "1920x1080",
                 "recentActivity": self.store.list_activity(source="her_computer", limit=20),
             },

@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Launch claude-agent-acp on the Claude subscription login (`claude auth login`), never an API key, and
+# with an allowlisted environment: Hermes hands ACP children every provider/tool credential it holds
+# (OS1_CLIENT_TOKEN, COMPOSIO_API_KEY, FISH_API_KEY, ...), and Claude Code needs none of them. Dropping
+# ANTHROPIC_* also matters for billing: Claude Code prefers an API key over the OAuth login.
+set -euo pipefail
+if ! command -v claude-agent-acp >/dev/null 2>&1; then
+  echo "claude-agent-acp not found on PATH. Install: npm install -g @agentclientprotocol/claude-agent-acp" >&2
+  exit 127
+fi
+keep=()
+for name in $(compgen -e); do
+  case "$name" in
+    HOME | USER | LOGNAME | PATH | SHELL | TERM | LANG | TZ | TMPDIR | TMP | TEMP | DBUS_SESSION_BUS_ADDRESS \
+      | SSL_CERT_FILE | SSL_CERT_DIR | HTTP_PROXY | HTTPS_PROXY | NO_PROXY | ALL_PROXY \
+      | http_proxy | https_proxy | no_proxy | all_proxy \
+      | LC_* | XDG_* | CLAUDE_* | NODE_* | MISE_*)
+      keep+=("$name=${!name}") ;;
+  esac
+done
+exec env -i "${keep[@]}" claude-agent-acp "$@"

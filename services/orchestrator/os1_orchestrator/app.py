@@ -1,5 +1,5 @@
 """OS1 Orchestrator — canonical state bus, Jev UI director, approvals/undo, memory ledger,
-Composio connector policy & triggers, Orgo VNC proxy, and Cua Driver outbound tunnel relay.
+Composio connector policy & triggers, Her Computer VNC proxy (Orgo or local), and Cua Driver outbound tunnel relay.
 
     uv run uvicorn os1_orchestrator.app:app --port 8787
 """
@@ -7,12 +7,11 @@ Composio connector policy & triggers, Orgo VNC proxy, and Cua Driver outbound tu
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import hmac
 import json
 import logging
 import os
 import secrets
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -27,6 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from livekit import api
 from pydantic import BaseModel, Field
 
+from . import composio_webhooks
 from .bus import StateHub
 from .cards import CanvasPayload, validate_cards
 from .composio_client import ComposioClient
@@ -46,10 +46,15 @@ DEV_NO_AUTH = os.environ.get("OS1_DEV_NO_AUTH", "0") == "1"
 ENABLE_DEV_RESET = os.environ.get("OS1_ENABLE_DEV_RESET", "1") == "1"
 HERMES_API_URL = os.environ.get("HERMES_API_URL", "http://127.0.0.1:8642").rstrip("/")
 HERMES_API_KEY = os.environ.get("HERMES_API_KEY", "")
-VNC_UPSTREAM_WS = os.environ.get("OS1_VNC_UPSTREAM_WS", "ws://127.0.0.1:6080/websockify")
+ORGO_CONFIGURED = bool(os.environ.get("ORGO_API_KEY") and os.environ.get("ORGO_COMPUTER_ID"))
+# Orgo VM: websockify runs beside the orchestrator. Local (no Orgo): only an explicitly configured VNC upstream,
+# otherwise Her Computer reports offline.
+VNC_UPSTREAM_WS = os.environ.get("OS1_VNC_UPSTREAM_WS", "").strip() or (
+    "ws://127.0.0.1:6080/websockify" if ORGO_CONFIGURED else ""
+)
 
 store = Os1Store(STATE_DIR)
-hub = StateHub(store)
+hub = StateHub(store, her_computer_online=bool(VNC_UPSTREAM_WS))
 director = JevDirector()
 composio = ComposioClient()
 _connect_watchers: dict[str, asyncio.Task[None]] = {}
@@ -137,7 +142,8 @@ def health() -> dict[str, Any]:
         "livekit": bool(os.environ.get("LIVEKIT_URL")),
         "jev": director.live_enabled,
         "composio": bool(os.environ.get("COMPOSIO_API_KEY")),
-        "orgo": bool(os.environ.get("ORGO_API_KEY") and os.environ.get("ORGO_COMPUTER_ID")),
+        "orgo": ORGO_CONFIGURED,
+        "her_computer": bool(VNC_UPSTREAM_WS),
         "cua_connected": hub.cua_ws is not None,
     }
 
@@ -801,30 +807,54 @@ async def connect_connector(slug: str) -> dict[str, Any]:
     return await _start_connector_flow(slug)
 
 
+_seen_webhooks: dict[str, float] = {}  # webhook-id -> first seen; Composio retries reuse the id
+_SEEN_WEBHOOK_TTL_S = 24 * 3600
+
+
+def _first_delivery(msg_id: str) -> bool:
+    now = time.time()
+    for stale in [k for k, t in _seen_webhooks.items() if now - t > _SEEN_WEBHOOK_TTL_S]:
+        del _seen_webhooks[stale]
+    if not msg_id:
+        return True
+    if msg_id in _seen_webhooks:
+        return False
+    _seen_webhooks[msg_id] = now
+    return True
+
+
 @app.post("/os1/webhooks/composio")
 async def composio_webhook(request: Request) -> dict[str, Any]:
     """Composio trigger webhook → Jev attention triage. Fails closed if COMPOSIO_WEBHOOK_SECRET is unset."""
     raw = await request.body()
     secret = os.environ.get("COMPOSIO_WEBHOOK_SECRET", "").strip()
     allow_unsigned = os.environ.get("OS1_ALLOW_UNSIGNED_WEBHOOKS", "0") == "1"
-    if not secret:
-        if not allow_unsigned:
-            raise HTTPException(
-                503,
-                "COMPOSIO_WEBHOOK_SECRET is not set; refusing unsigned webhook (set OS1_ALLOW_UNSIGNED_WEBHOOKS=1 only in local tests)",
-            )
+    if secret:
+        try:
+            msg_id = composio_webhooks.verify(secret, request.headers, raw)
+        except composio_webhooks.InvalidSignature as exc:
+            raise HTTPException(401, f"invalid webhook signature: {exc}") from exc
+    elif allow_unsigned:
+        msg_id = request.headers.get("webhook-id", "")
     else:
-        sig = request.headers.get("x-composio-signature", "") or request.headers.get("webhook-signature", "")
-        expected = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
-        if not sig or not secrets.compare_digest(sig.removeprefix("sha256="), expected):
-            raise HTTPException(401, "invalid webhook signature")
+        raise HTTPException(
+            503,
+            "COMPOSIO_WEBHOOK_SECRET is not set; refusing unsigned webhook (set OS1_ALLOW_UNSIGNED_WEBHOOKS=1 only in local tests)",
+        )
 
-    event = json.loads(raw.decode() or "{}")
+    try:
+        payload = json.loads(raw.decode() or "{}")
+    except ValueError as exc:
+        raise HTTPException(400, "webhook body is not JSON") from exc
+    event = composio_webhooks.trigger_event(payload) if isinstance(payload, dict) else None
+    if event is None:
+        return {"ok": True, "ignored": str(payload.get("type") if isinstance(payload, dict) else "")}
+    if not _first_delivery(msg_id):
+        return {"ok": True, "duplicate": msg_id}
+
     triage = await director.triage_trigger(event, user_busy=hub.active_surface != "home")
     urgency = triage["urgency"]
-    title = str(event.get("title") or event.get("type") or "Incoming update")
-    summary = str(event.get("summary") or event.get("snippet") or "")
-
+    title, summary = event["title"], event["summary"]
     store.add_activity(source="trigger", title=title, detail=f"[{urgency}] {summary}", status="done")
     if urgency == "medium":
         hub.next_greeting_queue.append({"title": title, "summary": summary})
@@ -914,7 +944,7 @@ async def patch_voices(req: VoicePatchRequest) -> dict[str, Any]:
 @app.get("/os1/her-computer/status", dependencies=authed)
 def her_computer_status() -> dict[str, Any]:
     return {
-        "online": True,
+        "online": bool(VNC_UPSTREAM_WS),
         "computerId": os.environ.get("ORGO_COMPUTER_ID", ""),
         "resolution": "1920x1080",
         "activity": store.list_activity(source="her_computer", limit=25),
@@ -937,16 +967,17 @@ async def post_activity(req: ActivityCreateRequest) -> dict[str, Any]:
 
 @app.post("/os1/her-computer/vnc-session", dependencies=authed)
 async def her_computer_vnc_session() -> dict[str, Any]:
-    """Fetch Orgo's VNC password server-side (never shipped in client bundle) and return proxy WS path."""
-    api_key = os.environ.get("ORGO_API_KEY", "")
-    cid = os.environ.get("ORGO_COMPUTER_ID", "")
-    password = ""
-    if api_key and cid:
+    """Fetch the VNC password server-side (never shipped in client bundle) and return proxy WS path.
+    Orgo: from Orgo's API. Local VNC: OS1_VNC_PASSWORD."""
+    if not VNC_UPSTREAM_WS:
+        raise HTTPException(503, "Her computer is offline: set OS1_VNC_UPSTREAM_WS or ORGO_API_KEY + ORGO_COMPUTER_ID")
+    password = os.environ.get("OS1_VNC_PASSWORD", "")
+    if ORGO_CONFIGURED:
         try:
             async with httpx.AsyncClient(timeout=12.0) as client:
                 r = await client.get(
-                    f"https://www.orgo.ai/api/computers/{cid}/vnc-password",
-                    headers={"Authorization": f"Bearer {api_key}"},
+                    f"https://www.orgo.ai/api/computers/{os.environ['ORGO_COMPUTER_ID']}/vnc-password",
+                    headers={"Authorization": f"Bearer {os.environ['ORGO_API_KEY']}"},
                 )
                 if r.is_success:
                     password = str(r.json().get("password") or "")
@@ -962,10 +993,13 @@ async def her_computer_vnc_session() -> dict[str, Any]:
 
 @app.websocket("/os1/her-computer/vnc")
 async def her_computer_vnc_proxy(websocket: WebSocket, token: str = "") -> None:
-    """Authenticated binary WebSocket proxy from desktop noVNC client → VM localhost:6080 websockify."""
+    """Authenticated binary WebSocket proxy from desktop noVNC client → VNC_UPSTREAM_WS websockify."""
     auth = token or websocket.headers.get("authorization", "")
     if not _check_token(auth):
         await websocket.close(code=4401)
+        return
+    if not VNC_UPSTREAM_WS:
+        await websocket.close(code=4404)
         return
     subprotocols = websocket.headers.get("sec-websocket-protocol", "")
     chosen = "binary" if "binary" in subprotocols else None

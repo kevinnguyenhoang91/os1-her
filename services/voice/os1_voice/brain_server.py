@@ -62,6 +62,14 @@ brain = Brain("live3")
 router = TurnRouter(jev)
 
 
+def _require_client(token: str) -> None:
+    """The app's session streams: fail closed like the orchestrator when OS1_CLIENT_TOKEN is unset."""
+    if not CLIENT_TOKEN:
+        raise HTTPException(503, "OS1_CLIENT_TOKEN is not set")
+    if not secrets.compare_digest(token, CLIENT_TOKEN):
+        raise HTTPException(401, "unauthorized")
+
+
 class SessionEvents:
     """UiPort for live3: screen state the app reads over SSE."""
 
@@ -168,7 +176,9 @@ def health() -> dict[str, Any]:
 
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request, authorization: str = Header(default="")) -> StreamingResponse:
-    if BRAIN_TOKEN and not secrets.compare_digest(authorization, f"Bearer {BRAIN_TOKEN}"):
+    if not BRAIN_TOKEN:
+        raise HTTPException(503, "OS1_BRAIN_TOKEN is not set; refusing unauthenticated brain requests")
+    if not secrets.compare_digest(authorization, f"Bearer {BRAIN_TOKEN}"):
         raise HTTPException(401, "unauthorized")
     body = await request.json()
     session_id = str(body.get("session_id") or "anonymous")
@@ -218,8 +228,7 @@ async def chat_completions(request: Request, authorization: str = Header(default
 async def session_poll(session_id: str, authorization: str = Header(default="")) -> dict[str, Any]:
     """Queued screen events + run results for the app. Polling works through any proxy;
     Cloudflare quick tunnels hold long-lived SSE bodies (measured 2026-11-22)."""
-    if CLIENT_TOKEN and not secrets.compare_digest(authorization, f"Bearer {CLIENT_TOKEN}"):
-        raise HTTPException(401, "unauthorized")
+    _require_client(authorization.removeprefix("Bearer "))
     s = _session(session_id, {})
     events: list[dict[str, Any]] = []
     while not s.ui.queue.empty():
@@ -230,8 +239,7 @@ async def session_poll(session_id: str, authorization: str = Header(default=""))
 @app.get("/os1/sessions/{session_id}/events")
 async def session_events(session_id: str, token: str = "") -> StreamingResponse:
     """Screen state + run results for the app (EventSource can't send headers, so the token is a query param)."""
-    if CLIENT_TOKEN and not secrets.compare_digest(token, CLIENT_TOKEN):
-        raise HTTPException(401, "unauthorized")
+    _require_client(token)
     s = _session(session_id, {})
 
     async def stream() -> AsyncIterator[bytes]:

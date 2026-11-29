@@ -75,7 +75,7 @@ Under **Sessions → Configs** in the Dashboard (if Session Configs are enabled 
 - [ ] Install the Composio CLI and authenticate.
 - [ ] Stream signed trigger events straight to your local webhook endpoint (no ngrok/tunnel required):
   ```bash
-  composio dev triggers listen --forward "http://localhost:8000/api/webhooks/composio"
+  composio dev triggers listen --forward "http://127.0.0.1:8787/os1/webhooks/composio"
   ```
 - [ ] Copy the signing secret printed by the CLI (or set `COMPOSIO_WEBHOOK_SECRET` in `.env` beforehand so the CLI signs with it).
 
@@ -83,7 +83,7 @@ Under **Sessions → Configs** in the Dashboard (if Session Configs are enabled 
 - [ ] Register your public HTTPS endpoint once per project:
   ```typescript
   const sub = await composio.triggers.setWebhookSubscription({
-    webhookUrl: `${process.env.APP_URL}/api/webhooks/composio`,
+    webhookUrl: `${process.env.ORCHESTRATOR_PUBLIC_URL}/os1/webhooks/composio`,
   });
   ```
 - [ ] Store `sub.secret` in your secret manager as `COMPOSIO_WEBHOOK_SECRET`.

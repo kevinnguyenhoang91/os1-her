@@ -5,9 +5,22 @@
 # Schema checked against hermes-agent 2026.9.24 (cli-config.yaml.example).
 
 # --- Main brain: everything Hermes does by default (delegated work, cron, memory curation) ---
+# `claude-acp` (hermes/plugins/model-providers/claude-acp) drives Claude Code over ACP on the
+# local `claude auth login` subscription; no ANTHROPIC_API_KEY. Model ids are claude-agent-acp's:
+# opus | sonnet | haiku.
 model:
-  default: "claude-opus-5-5"
-  provider: "anthropic"            # ANTHROPIC_API_KEY
+  default: "opus"
+  provider: "claude-acp"
+
+# Local installs must not let Hermes drive YOUR desktop: computer_use stays off here.
+# scripts/deploy_orgo.py clears this list on Samantha's Orgo VM, where computer_use drives her own desktop.
+agent:
+  disabled_toolsets: [computer_use]
+
+# OS1 runs Samantha's own gateway (`hermes -p samantha gateway run`, API server on :8642). Without this the
+# host gateway (default profile) claims the profile and refuses a second gateway for it (exit 78).
+gateway:
+  standalone: true
 
 # --- Long-term memory ---
 # Built-in MEMORY.md / USER.md / session search are always on.
@@ -28,17 +41,15 @@ platforms:
       # SSE frames (choices: null) crash it. Progress comes from /v1/runs events instead.
       tool_progress_events: false
       model_routes:
-        # Spoken turns from the voice worker: fastest time-to-first-token, reasoning off
-        # (the worker also sends model_options.reasoning.enabled=false).
-        # Gemini Neon 4 was rate-limited on Google AI Studio (2026-11-22); Sonnet 5.5 until the
-        # slice-1 latency test picks a winner. To try Gemini: model "gemini-4-neon", provider "gemini".
+        # Spoken turns from the voice worker (the worker also sends model_options.reasoning.enabled=false).
+        # Each ACP request starts a Claude Code session, so this route is seconds, not sub-second.
         samantha-voice:
-          model: "claude-sonnet-5-5"
-          provider: "anthropic"
+          model: "sonnet"
+          provider: "claude-acp"
         # Delegated background work (/v1/runs from the voice worker).
         samantha-work:
-          model: "claude-opus-5-5"
-          provider: "anthropic"
+          model: "opus"
+          provider: "claude-acp"
 
 # --- Voice output for Hermes-native surfaces only (CLI testing, cron voice notes) ---
 # Live conversation TTS runs in services/voice over Fish's WebSocket, not here,

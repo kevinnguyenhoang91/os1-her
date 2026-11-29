@@ -1,0 +1,4 @@
+name: claude-acp
+kind: model-provider
+version: "0.1.0"
+description: "Claude Code over ACP (claude-agent-acp) on the local Claude subscription login; no ANTHROPIC_API_KEY."

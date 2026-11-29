@@ -177,9 +177,12 @@ command -v cloudflared >/dev/null || (curl -sSL -o /usr/local/bin/cloudflared \\
 (cd /opt/os1/services/orchestrator && uv sync -q --frozen)
 (cd /opt/os1/services/voice && uv sync -q --frozen)
 cp /opt/os1/hermes/profile/config.yaml /root/.hermes/config.yaml
+# Her own VM: let Hermes's computer_use drive it (local installs keep it disabled).
+sed -i 's/^  disabled_toolsets: \\[computer_use\\]$/  disabled_toolsets: []/' /root/.hermes/config.yaml
 cp /opt/os1/hermes/profile/SOUL.md /root/.hermes/SOUL.md
 mkdir -p /root/.hermes/plugins
 cp -r /opt/os1/hermes/plugins/* /root/.hermes/plugins/
+command -v claude-agent-acp >/dev/null || echo "WARNING: Hermes provider claude-acp needs claude-agent-acp + 'claude auth login' on this VM"
 echo {shlex.quote(conf)} | base64 -d > /etc/supervisor/conf.d/os1.conf
 rm -f /etc/supervisor/conf.d/os1-tunnel.conf
 supervisorctl reread >/dev/null; supervisorctl update >/dev/null

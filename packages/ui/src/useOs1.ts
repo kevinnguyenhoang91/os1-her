@@ -59,7 +59,7 @@ export const INITIAL_BUS: Os1BusState = {
     },
     recentActivity: [],
   },
-  herComputer: { online: true, resolution: "1920x1080", recentActivity: [] },
+  herComputer: { online: false, resolution: "1920x1080", recentActivity: [] },
   visiblePhrases: [],
 };
 

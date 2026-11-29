@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from os1_voice.brain import _normalize, persona
+from os1_voice.brain import Brain, BrainSettings, _normalize, persona
 from os1_voice.router import Route
 from os1_voice.turns import ROUTE_NOTES, TurnEngine, WorkManager
 
@@ -129,3 +129,40 @@ def test_normalize_merges_and_starts_with_user():
 
 def test_persona_cue_rules_per_engine():
     assert "Drama 3" in persona("drama3") and "Never write bracketed" in persona("live3")
+
+
+FAKE_CLAUDE = """#!/usr/bin/env python3
+import json, os, sys
+prompt = sys.stdin.read()
+def delta(text):
+    print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta",
+                                                         "delta": {"type": "text_delta", "text": text}}}), flush=True)
+if os.environ.get("FAKE_CLAUDE_FAIL"):
+    sys.exit(1)
+delta("key=" + os.environ.get("ANTHROPIC_API_KEY", "none") + " ")
+delta("heard=" + str("User: hi" in prompt and "Note for you, not said aloud: be brief" in prompt))
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "end_turn"}))
+"""
+
+
+def _claude_code_reply(tmp_path) -> str:
+    fake = tmp_path / "claude"
+    fake.write_text(FAKE_CLAUDE)
+    fake.chmod(0o755)
+    settings = BrainSettings(model="sonnet", effort="low", fallbacks=False, backend="claude-code", claude_bin=str(fake))
+    brain = Brain("drama3", settings)
+
+    async def collect() -> str:
+        return "".join([chunk async for chunk in brain.stream([{"role": "user", "content": "hi"}], "be brief")])
+
+    return run(collect())
+
+
+def test_claude_code_brain_streams_on_subscription_not_api_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-must-not-reach-claude")
+    assert _claude_code_reply(tmp_path) == "key=none heard=True"
+
+
+def test_claude_code_brain_failure_is_spoken_not_raised(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_FAIL", "1")
+    assert _claude_code_reply(tmp_path) == "Sorry, I lost you for a second. Say that again?"

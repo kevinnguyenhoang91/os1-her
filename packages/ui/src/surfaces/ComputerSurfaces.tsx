@@ -163,8 +163,8 @@ export function YourComputerSurface({
 }
 
 /**
- * Paper 10 — Her own computer (Orgo cloud VM): embedded noVNC viewer over orchestrator WSS proxy
- * (read-only by default, toggleable control) + "While you were away" log.
+ * Paper 10 — Her own computer (Orgo cloud VM or a local VNC upstream): embedded noVNC viewer over the
+ * orchestrator WSS proxy (read-only by default, toggleable control) + "While you were away" log.
  */
 export function HerComputerSurface({
   herComputer,
@@ -179,13 +179,17 @@ export function HerComputerSurface({
 }) {
   const screenRef = useRef<HTMLDivElement>(null);
   const rfbRef = useRef<{ viewOnly: boolean; disconnect: () => void } | null>(null);
-  const [status, setStatus] = useState<"connecting" | "connected" | "error" | "preview">("connecting");
+  const [status, setStatus] = useState<"connecting" | "connected" | "error" | "preview" | "offline">("connecting");
   const [error, setError] = useState("");
   const [viewOnly, setViewOnly] = useState(true);
 
   useEffect(() => {
     if (window.location.hash.includes("preview=")) {
       setStatus("preview");
+      return;
+    }
+    if (!herComputer.online) {
+      setStatus("offline");
       return;
     }
     let alive = true;
@@ -236,7 +240,7 @@ export function HerComputerSurface({
       }
       rfbRef.current = null;
     };
-  }, [config.clientToken, config.orchestratorUrl, fetchVncSession]);
+  }, [config.clientToken, config.orchestratorUrl, fetchVncSession, herComputer.online]);
 
   const toggleControl = () => {
     const next = !viewOnly;
@@ -260,7 +264,7 @@ export function HerComputerSurface({
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 16 }}>
         <div>
           <div className="os1-label" style={{ color: "var(--on-coral-dim)" }}>
-            10 · Her own computer · Orgo cloud
+            10 · Her own computer
           </div>
           <h2 style={{ margin: "6px 0 0", font: "200 38px/1.1 var(--font-sans)" }}>Samantha's desktop</h2>
         </div>
@@ -305,7 +309,9 @@ export function HerComputerSurface({
                     ? "Connecting to her cloud computer via noVNC…"
                     : status === "preview"
                       ? `Live noVNC stream · ${herComputer.resolution} · read-only`
-                      : "Desktop stream paused"}
+                      : status === "offline"
+                        ? "Her computer isn't connected (no Orgo VM or OS1_VNC_UPSTREAM_WS)"
+                        : "Desktop stream paused"}
                 </div>
                 {error && <div style={{ fontSize: 13, color: "var(--studio)" }}>{error}</div>}
               </div>

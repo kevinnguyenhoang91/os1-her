@@ -110,31 +110,88 @@ def test_inbox_scoring_trash_and_60s_undo(client):
     assert len(client.get("/os1/inbox").json()["items"]) == 2
 
 
-def test_connectors_policies_and_webhook_triage(client, monkeypatch):
+def _composio_delivery(secret: str, payload: dict, *, msg_id: str = "msg_1", sent: int | None = None) -> dict:
+    import base64
     import hashlib
     import hmac
+    import time
 
+    body = json.dumps(payload).encode()
+    ts = str(int(time.time()) if sent is None else sent)
+    sig = base64.b64encode(hmac.new(secret.encode(), f"{msg_id}.{ts}.".encode() + body, hashlib.sha256).digest())
+    headers = {"Content-Type": "application/json", "webhook-id": msg_id, "webhook-timestamp": ts,
+               "webhook-signature": f"v1,{sig.decode()}"}
+    return {"content": body, "headers": headers}
+
+
+GMAIL_FROM_MOM = {
+    "id": "msg_1",
+    "type": "composio.trigger.message",
+    "timestamp": "2026-11-29T10:30:00Z",
+    "metadata": {"trigger_slug": "GMAIL_NEW_GMAIL_MESSAGE", "toolkit_slug": "gmail", "trigger_id": "ti_1",
+                 "connected_account_id": "ca_1", "auth_config_id": "ac_1", "log_id": "log_1", "user_id": "u"},
+    "data": {"subject": "Urgent: call me", "sender": "Mom <mom@example.com>",
+             "message_text": "Flight moved up 2 hours,\n\ncall when you can"},
+}
+
+
+def test_connectors_policies_and_webhook_triage(client, monkeypatch):
     updated = client.patch("/os1/connectors/gmail", json={"connected": True, "policy": "read_only"}).json()
     assert updated["connected"] is True
     assert updated["spoken_status"] == "Mail · read only"
 
-    body = json.dumps({"title": "Urgent message from Mom", "summary": "Flight moved up 2 hours"}).encode()
-
     # Without COMPOSIO_WEBHOOK_SECRET, webhook MUST fail closed (503).
     monkeypatch.delenv("COMPOSIO_WEBHOOK_SECRET", raising=False)
-    assert client.post("/os1/webhooks/composio", content=body, headers={"Content-Type": "application/json"}).status_code == 503
+    unsigned = {"content": json.dumps(GMAIL_FROM_MOM).encode(), "headers": {"Content-Type": "application/json"}}
+    assert client.post("/os1/webhooks/composio", **unsigned).status_code == 503
 
-    # With secret + valid HMAC signature, high-urgency webhook triggers "Sorry — can I interrupt?" modal.
+    # Composio's signature (v1, base64 HMAC over id.timestamp.body): a high-urgency email opens "can I interrupt?".
     monkeypatch.setenv("COMPOSIO_WEBHOOK_SECRET", "whsec_test_123")
-    sig = hmac.new(b"whsec_test_123", body, hashlib.sha256).hexdigest()
-    wh = client.post(
-        "/os1/webhooks/composio",
-        content=body,
-        headers={"Content-Type": "application/json", "x-composio-signature": f"sha256={sig}"},
-    ).json()
+    wh = client.post("/os1/webhooks/composio", **_composio_delivery("whsec_test_123", GMAIL_FROM_MOM)).json()
     assert wh["urgency"] == "high"
     pa = client.get("/os1/state").json()["pendingAction"]
     assert pa is not None and "interrupt" in pa["title"].lower()
+    assert pa["summaryLines"] == ["Urgent: call me", "Flight moved up 2 hours, call when you can"]
+
+    # A retry of the same delivery is acknowledged but not triaged twice.
+    again = client.post("/os1/webhooks/composio", **_composio_delivery("whsec_test_123", GMAIL_FROM_MOM)).json()
+    assert again == {"ok": True, "duplicate": "msg_1"}
+
+
+def test_composio_webhook_rejects_forged_stale_and_legacy_signatures(client, monkeypatch):
+    import hashlib
+    import hmac
+    import time
+
+    monkeypatch.setenv("COMPOSIO_WEBHOOK_SECRET", "whsec_test_123")
+    url = "/os1/webhooks/composio"
+    assert client.post(url, **_composio_delivery("wrong-secret", GMAIL_FROM_MOM)).status_code == 401
+    stale = _composio_delivery("whsec_test_123", GMAIL_FROM_MOM, sent=int(time.time()) - 3600)
+    assert client.post(url, **stale).status_code == 401
+    body = json.dumps(GMAIL_FROM_MOM).encode()
+    legacy = hmac.new(b"whsec_test_123", body, hashlib.sha256).hexdigest()
+    assert client.post(url, content=body, headers={"x-composio-signature": f"sha256={legacy}"}).status_code == 401
+    assert client.get("/os1/state").json()["pendingAction"] is None
+
+
+def test_composio_non_trigger_events_are_acknowledged_and_ignored(client, monkeypatch):
+    monkeypatch.setenv("COMPOSIO_WEBHOOK_SECRET", "whsec_test_123")
+    expiry = {"id": "msg_2", "type": "composio.connected_account.expired", "data": {"id": "ca_1"}}
+    resp = client.post("/os1/webhooks/composio", **_composio_delivery("whsec_test_123", expiry, msg_id="msg_2"))
+    assert resp.json() == {"ok": True, "ignored": "composio.connected_account.expired"}
+
+
+def test_calendar_starting_soon_is_high_urgency_without_jev(client, monkeypatch):
+    monkeypatch.setenv("COMPOSIO_WEBHOOK_SECRET", "whsec_test_123")
+    event = {
+        "id": "msg_3",
+        "type": "composio.trigger.message",
+        "metadata": {"trigger_slug": "GOOGLECALENDAR_EVENT_STARTING_SOON_TRIGGER", "toolkit_slug": "googlecalendar"},
+        "data": {"summary": "Design review", "minutes_until_start": 8, "organizer_email": "lee@example.com"},
+    }
+    wh = client.post("/os1/webhooks/composio", **_composio_delivery("whsec_test_123", event, msg_id="msg_3")).json()
+    assert wh["urgency"] == "high"
+    assert client.get("/os1/state").json()["pendingAction"]["summaryLines"] == ["Design review", "starts in 8 min"]
 
 
 def test_ws_events_and_cua_tunnel_revoke(client):
