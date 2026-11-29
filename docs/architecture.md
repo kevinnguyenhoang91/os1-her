@@ -310,12 +310,13 @@ Spoken changes ("stop reading my messages", "always ask before paying") update t
 
 ## 12. Deployment Topology
 
-- **Orgo VM (always on):** Hermes gateway (`samantha`), optionally the orchestrator and voice worker too.
+- **Local (default, no Orgo):** `scripts/run_local.sh` runs the Hermes gateway (`samantha`), orchestrator, voice worker and desktop app on your machine. Hermes's model is the `claude-acp` provider: Claude Code over ACP (`claude-agent-acp`) on your Claude subscription login, no API key; Claude Code's own tools stay in Manual permission mode (Hermes refuses its permission requests). `computer_use` is disabled, and Her Computer (Paper 10) is offline unless `OS1_VNC_UPSTREAM_WS` names a VNC endpoint. The voice brain can use the same login (`OS1_BRAIN_BACKEND=claude-code`, one `claude -p` per turn) or the Anthropic API (`api`, lowest latency).
+- **Orgo VM (optional, always on):** Hermes gateway (`samantha`), optionally the orchestrator and voice worker too; `scripts/deploy_orgo.py` re-enables `computer_use` there because it drives her own VM.
 - **LiveKit:** LiveKit Cloud to start.
 - **Client:** desktop app on your machine (holds Cua + tunnel) and Pocket on the phone.
-- **Secrets** (`TYPESAFE_API_KEY`, `FISH_API_KEY`, `COMPOSIO_API_KEY`, `ORGO_API_KEY`, `API_SERVER_KEY`) live server-side only.
+- **Secrets** (`TYPESAFE_API_KEY`, `FISH_API_KEY`, `COMPOSIO_API_KEY`, `ORGO_API_KEY`, `API_SERVER_KEY`) stay out of the client bundle.
 
-Hermes goes on Orgo from day one: running it locally first would let `computer_use` drive your real machine without the bounded manifest, and sessions/memory would need migrating later.
+Running Hermes locally keeps `computer_use` off, so it can't drive your real machine without the bounded manifest. Your machine is reached only through the Cua Driver tunnel.
 
 ---
 
