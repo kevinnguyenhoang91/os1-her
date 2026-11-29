@@ -7,12 +7,11 @@ Composio connector policy & triggers, Her Computer VNC proxy (Orgo or local), an
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import hmac
 import json
 import logging
 import os
 import secrets
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -27,6 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from livekit import api
 from pydantic import BaseModel, Field
 
+from . import composio_webhooks
 from .bus import StateHub
 from .cards import CanvasPayload, validate_cards
 from .composio_client import ComposioClient
@@ -807,30 +807,54 @@ async def connect_connector(slug: str) -> dict[str, Any]:
     return await _start_connector_flow(slug)
 
 
+_seen_webhooks: dict[str, float] = {}  # webhook-id -> first seen; Composio retries reuse the id
+_SEEN_WEBHOOK_TTL_S = 24 * 3600
+
+
+def _first_delivery(msg_id: str) -> bool:
+    now = time.time()
+    for stale in [k for k, t in _seen_webhooks.items() if now - t > _SEEN_WEBHOOK_TTL_S]:
+        del _seen_webhooks[stale]
+    if not msg_id:
+        return True
+    if msg_id in _seen_webhooks:
+        return False
+    _seen_webhooks[msg_id] = now
+    return True
+
+
 @app.post("/os1/webhooks/composio")
 async def composio_webhook(request: Request) -> dict[str, Any]:
     """Composio trigger webhook → Jev attention triage. Fails closed if COMPOSIO_WEBHOOK_SECRET is unset."""
     raw = await request.body()
     secret = os.environ.get("COMPOSIO_WEBHOOK_SECRET", "").strip()
     allow_unsigned = os.environ.get("OS1_ALLOW_UNSIGNED_WEBHOOKS", "0") == "1"
-    if not secret:
-        if not allow_unsigned:
-            raise HTTPException(
-                503,
-                "COMPOSIO_WEBHOOK_SECRET is not set; refusing unsigned webhook (set OS1_ALLOW_UNSIGNED_WEBHOOKS=1 only in local tests)",
-            )
+    if secret:
+        try:
+            msg_id = composio_webhooks.verify(secret, request.headers, raw)
+        except composio_webhooks.InvalidSignature as exc:
+            raise HTTPException(401, f"invalid webhook signature: {exc}") from exc
+    elif allow_unsigned:
+        msg_id = request.headers.get("webhook-id", "")
     else:
-        sig = request.headers.get("x-composio-signature", "") or request.headers.get("webhook-signature", "")
-        expected = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
-        if not sig or not secrets.compare_digest(sig.removeprefix("sha256="), expected):
-            raise HTTPException(401, "invalid webhook signature")
+        raise HTTPException(
+            503,
+            "COMPOSIO_WEBHOOK_SECRET is not set; refusing unsigned webhook (set OS1_ALLOW_UNSIGNED_WEBHOOKS=1 only in local tests)",
+        )
 
-    event = json.loads(raw.decode() or "{}")
+    try:
+        payload = json.loads(raw.decode() or "{}")
+    except ValueError as exc:
+        raise HTTPException(400, "webhook body is not JSON") from exc
+    event = composio_webhooks.trigger_event(payload) if isinstance(payload, dict) else None
+    if event is None:
+        return {"ok": True, "ignored": str(payload.get("type") if isinstance(payload, dict) else "")}
+    if not _first_delivery(msg_id):
+        return {"ok": True, "duplicate": msg_id}
+
     triage = await director.triage_trigger(event, user_busy=hub.active_surface != "home")
     urgency = triage["urgency"]
-    title = str(event.get("title") or event.get("type") or "Incoming update")
-    summary = str(event.get("summary") or event.get("snippet") or "")
-
+    title, summary = event["title"], event["summary"]
     store.add_activity(source="trigger", title=title, detail=f"[{urgency}] {summary}", status="done")
     if urgency == "medium":
         hub.next_greeting_queue.append({"title": title, "summary": summary})

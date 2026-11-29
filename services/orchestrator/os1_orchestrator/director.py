@@ -338,7 +338,7 @@ class JevDirector:
             except Exception as exc:  # noqa: BLE001
                 log.debug("triage_trigger fell back: %s", exc)
 
-        text = f"{event.get('title', '')} {event.get('sender', '')} {event.get('summary', '')}".lower()
+        text = " ".join(str(event.get(k, "")) for k in ("kind", "title", "sender", "summary")).lower()
         if any(k in text for k in ("urgent", "asap", "10 min", "starting soon", "flight", "mom", "dad", "fraud", "charge")):
             return {"urgency": "high", "source": "mock"}
         if any(k in text for k in ("reschedule", "moved", "calendar", "invite", "reply", "question")):

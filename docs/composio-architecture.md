@@ -128,7 +128,7 @@ Proactive awareness is powered by **Composio Triggers**:
    - **Scheduled polling**: `GOOGLECALENDAR_EVENT_STARTING_SOON_TRIGGER` polls relative to event start times—ideal for *"Your meeting with Paul is in 10 minutes."*
 3. **Local development**: Forward signed events directly to localhost without tunnels using the Composio CLI:
    ```bash
-   composio dev triggers listen --forward "http://localhost:8000/api/webhooks/composio"
+   composio dev triggers listen --forward "http://127.0.0.1:8787/os1/webhooks/composio"
    ```
 4. **Attention Triage Layer (OS1-owned)**:
    - Route incoming trigger events (filtered on `result.rawPayload.type === "composio.trigger.message"` and `result.payload.triggerSlug`) into a lightweight classifier:
@@ -252,7 +252,7 @@ export async function createBackgroundSession(userId: string) {
 // 4. Register project-level webhook subscription (run once per environment)
 export async function registerWebhookSubscription() {
   return composio.triggers.setWebhookSubscription({
-    webhookUrl: `${process.env.APP_URL}/api/webhooks/composio`,
+    webhookUrl: `${process.env.ORCHESTRATOR_PUBLIC_URL}/os1/webhooks/composio`,
   });
 }
 
