@@ -1,0 +1,95 @@
+# OS1 server stack in containers. The desktop app stays on the host: scripts/run_local.sh --desktop-only.
+#
+#   docker compose up -d --build                                  # hermes, orchestrator, voice
+#   COMPOSE_PROFILES=live3,her-desktop docker compose up -d       # + live3 brain, + Her Computer desktop
+#
+# Configuration comes from .env (see .env.example). Container-to-container addresses are fixed here and
+# override any 127.0.0.1 URLs in .env. Only the orchestrator (8787), Hermes (8642) and the live3 brain (8788)
+# are published, and only on 127.0.0.1.
+name: os1
+
+x-python-env: &python-env
+  HERMES_API_URL: http://hermes:8642
+  ORCHESTRATOR_URL: http://orchestrator:8787
+
+services:
+  hermes:
+    build: { context: ., dockerfile: docker/hermes.Dockerfile }
+    command: gateway run
+    restart: unless-stopped
+    # Explicit list, no env_file: Hermes (and the Claude Code sessions it starts) see only what they need.
+    environment:
+      API_SERVER_HOST: 0.0.0.0
+      API_SERVER_KEY: ${HERMES_API_KEY:?set HERMES_API_KEY in .env (openssl rand -hex 32)}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:?set CLAUDE_CODE_OAUTH_TOKEN in .env (run claude setup-token)}
+      ORCHESTRATOR_URL: http://orchestrator:8787
+      OS1_CLIENT_TOKEN: ${OS1_CLIENT_TOKEN:?set OS1_CLIENT_TOKEN in .env (openssl rand -hex 32)}
+      OS1_SESSION_KEY: ${OS1_SESSION_KEY:-agent:samantha:voice:primary}
+      OS1_MAX_PAYMENT_USD: ${OS1_MAX_PAYMENT_USD:-25.00}
+      OS1_ALLOWED_RECIPIENTS: ${OS1_ALLOWED_RECIPIENTS:-}
+      COMPOSIO_API_KEY: ${COMPOSIO_API_KEY:-}
+      FISH_API_KEY: ${FISH_API_KEY:-}
+      FISH_VOICE_1_ID: ${FISH_VOICE_1_ID:-}
+      MESSAGING_CWD: /opt/data/workspace
+    volumes:
+      - hermes-data:/opt/data
+    ports:
+      - 127.0.0.1:8642:8642
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8642/health"]
+      interval: 10s
+      timeout: 3s
+      start_period: 60s
+
+  orchestrator:
+    build: { context: ., dockerfile: docker/orchestrator.Dockerfile }
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      <<: *python-env
+      OS1_STATE_DIR: /data
+      CLAUDE_CODE_OAUTH_TOKEN: ""   # from env_file; the orchestrator never needs it
+      # Her Computer: the her-desktop service when OS1_VNC_PASSWORD is set, else offline.
+      OS1_VNC_UPSTREAM_WS: ${OS1_VNC_PASSWORD:+ws://her-desktop:6080/websockify}
+    volumes:
+      - os1-state:/data
+    ports:
+      - 127.0.0.1:8787:8787
+
+  voice:
+    image: os1-voice:local
+    build: { context: ., dockerfile: docker/voice.Dockerfile }
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      <<: *python-env
+    depends_on:
+      orchestrator: { condition: service_healthy }
+      hermes: { condition: service_healthy }
+
+  brain:
+    profiles: [live3]
+    image: os1-voice:local
+    build: { context: ., dockerfile: docker/voice.Dockerfile }
+    command: ["uvicorn", "os1_voice.brain_server:app", "--host", "0.0.0.0", "--port", "8788"]
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      <<: *python-env
+    ports:
+      - 127.0.0.1:8788:8788
+    depends_on:
+      orchestrator: { condition: service_healthy }
+
+  her-desktop:
+    profiles: [her-desktop]
+    build: { context: docker, dockerfile: her-desktop.Dockerfile }
+    restart: unless-stopped
+    shm_size: 256m
+    environment:
+      VNC_PASSWORD: ${OS1_VNC_PASSWORD:-}
+    # No published port: only the orchestrator reaches it, over the compose network.
+
+volumes:
+  hermes-data:
+  os1-state:

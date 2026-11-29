@@ -1,0 +1,22 @@
+# Secrets and local state never enter an image: compose passes them at run time.
+.env
+.env.*
+desktop.env
+*.pem
+*.key
+*.db
+*.sqlite*
+.os1/
+os1state*/
+
+.git/
+**/node_modules/
+**/.venv/
+**/__pycache__/
+**/.pytest_cache/
+**/.ruff_cache/
+apps/desktop/out/
+**/dist/
+*.log
+*.tgz
+*.b64
