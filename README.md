@@ -62,8 +62,8 @@ Also included in the desktop app:
  │  Orgo VNC WSS Proxy · Cua Tunnel Relay ◀─────────┘ │  └──────────────┬──────────────────┘
  └──────────────────────────┬─────────────────────────┘                 │ /v1/runs (async)
                             ▼                                           ▼
- ┌─ HERMES AGENT (Dedicated Cloud VM / Orgo, :8642) ───────────────────────────────────────┐
- │  Claude Opus main brain · SOUL.md · MEMORY.md / USER.md · cron · native computer_use    │
+ ┌─ HERMES AGENT (local, or Samantha's Orgo VM, :8642) ────────────────────────────────────┐
+ │  Claude Opus via Claude Code ACP (your subscription) · SOUL.md · MEMORY.md / USER.md    │
  │  Plugins: os1_ui · os1_memory · os1_composio · os1_user_computer                        │
  └─────────────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -80,8 +80,8 @@ Read the full system design in [`docs/architecture.md`](docs/architecture.md).
 | `packages/ui` | Reusable React + Three.js + noVNC surfaces (`StartupSequence`, `01`–`15`, `S2 Modals`) |
 | `services/orchestrator` | FastAPI state bus, SQLite ledger, zero-LLM pill matcher, Jev UI Director, Composio v3 client, VNC & Cua relays |
 | `services/voice` | LiveKit Agents worker (`drama3`), Fish Live 3 custom LLM brain server (`live3`), Operator onboarding, Jev turn router |
-| `hermes/` | `samantha` Hermes profile (`SOUL.md`, `config.yaml`), installer, and 4 Hermes plugins (`os1_ui`, `os1_memory`, `os1_composio`, `os1_user_computer`) |
-| `scripts/` | Desktop launcher, dry-run-by-default Orgo deploy script, Fish Live 3 agent publisher |
+| `hermes/` | `samantha` Hermes profile (`SOUL.md`, `config.yaml`), installer, the `claude-acp` model provider (Claude Code over ACP), and 4 Hermes plugins (`os1_ui`, `os1_memory`, `os1_composio`, `os1_user_computer`) |
+| `scripts/` | Local stack launcher (`run_local.sh`), desktop launcher, dry-run-by-default Orgo deploy script, Fish Live 3 agent publisher |
 | `docs/` | Full architecture & research notes (Hermes, Fish Audio, Jev, Composio, Cua Driver) |
 
 ---
@@ -90,7 +90,9 @@ Read the full system design in [`docs/architecture.md`](docs/architecture.md).
 
 ### Prerequisites
 - **Node.js 22+** and **[uv](https://docs.astral.sh/uv/)** (Python 3.12+)
-- API keys in `.env` (see `.env.example`): **Anthropic**, **LiveKit Cloud**, **Fish Audio** (Drama 3), and optionally **TypeSafe / Jev**, **Composio**, and **Orgo**
+- **[Hermes Agent](https://github.com/NousResearch/hermes-agent)** (`hermes` on PATH)
+- **Claude Code** signed in with your Claude Pro/Max subscription (`claude auth login`) plus its ACP adapter: `npm install -g @agentclientprotocol/claude-agent-acp`. Hermes and (with `OS1_BRAIN_BACKEND=claude-code`) the voice brain run on that login; no Anthropic API key needed.
+- API keys in `.env` (see `.env.example`): **LiveKit Cloud**, **Fish Audio** (Drama 3), and optionally **TypeSafe / Jev**, **Composio**, **Anthropic** (only for `OS1_BRAIN_BACKEND=api`, the lowest-latency voice brain) and **Orgo** (only for the cloud VM)
 
 ### 1. Clone & enable the pre-commit secret guard
 ```bash
@@ -115,32 +117,34 @@ OS1_PREVIEW=voice_picker npm run dev       # 14 Voice
 OS1_PREVIEW=modal_forget npm run dev       # S2 Read-back Confirmation Modal
 ```
 
-### 3. Run the full stack locally
+### 3. Run the full stack locally (no Orgo)
+Step-by-step guide: [`docs/local-quickstart.md`](docs/local-quickstart.md).
+Or in containers: `docker compose up -d --build`, then `scripts/run_local.sh --desktop-only` (guide, section 7).
 ```bash
-# 1. Install the Hermes profile + 4 OS1 plugins and start Hermes API server (:8642)
+scripts/run_local.sh               # Hermes + orchestrator + voice worker (+ live3 brain) + desktop app
+scripts/run_local.sh --no-desktop  # services only
+```
+It checks prerequisites, refreshes the `samantha` Hermes profile from the repo and `.env` on every start (`./hermes/install-profile.sh`: config, plugins, and a profile `.env` holding only what Hermes and its OS1 plugins read), and writes logs to `~/.os1/logs`. `.env` is not exported to Hermes. Locally:
+- **Hermes** uses the `claude-acp` model provider (`hermes/plugins/model-providers/claude-acp`): every request starts a Claude Code session over ACP on your subscription. Claude Code gets an allowlisted environment (no API keys, no OS1/Composio/LiveKit/Fish secrets) and runs in its Manual permission mode, so its own write/exec tools are refused and real actions go through Hermes tools and OS1 approvals. Hermes's `computer_use` is disabled so it can never drive your desktop.
+- **Her Computer (`10`)** shows offline unless `OS1_VNC_UPSTREAM_WS` points at a websockify/noVNC endpoint (password in `OS1_VNC_PASSWORD`).
+- **live3** still needs public HTTPS for the brain (`cloudflared tunnel --url http://127.0.0.1:8788`, then `python3 scripts/fish_live3_agent.py <url>`).
+
+Or start each piece by hand:
+```bash
 ./hermes/install-profile.sh
-hermes -p samantha gateway run
-
-# 2. Orchestrator state bus (:8787)
-(cd services/orchestrator && uv run uvicorn os1_orchestrator.app:app --port 8787)
-
-# 3. Voice worker (Onboarding + Drama 3 voice engine)
-(cd services/voice && uv run python -m os1_voice.worker download-files)  # first run only
-(cd services/voice && uv run python -m os1_voice.worker dev)
-
-# 3b. Optional: Fish Live 3 brain server (:8788, requires public HTTPS)
-(cd services/voice && uv run uvicorn os1_voice.brain_server:app --host 127.0.0.1 --port 8788)
-python3 scripts/fish_live3_agent.py https://<public-url-of-8788>
-
-# 4. Desktop app
-npm run dev
+mkdir -p ~/.os1/hermes-workspace   # Hermes's working dir (its default is $HOME)
+MESSAGING_CWD=~/.os1/hermes-workspace hermes -p samantha gateway run              # Hermes API server (:8642)
+(cd services/orchestrator && uv run uvicorn os1_orchestrator.app:app --port 8787)  # state bus (:8787)
+(cd services/voice && uv run python -m os1_voice.worker download-files)          # first run only
+(cd services/voice && uv run python -m os1_voice.worker dev)                     # voice worker
+npm run dev                                                                      # desktop app
 ```
 
 *(Optional local startup audio: if you have your own licensed boot sound, drop it at `packages/ui/src/assets/init_sound.mp3` — gitignored — and `StartupSequence` will automatically lock the 3D WebGL animation and `AnalyserNode` bloom to it. Without it, the app falls back to synthesized WebAudio.)*
 
 ---
 
-## Deploying to a Cloud VM (Orgo)
+## Deploying to a Cloud VM (Orgo, optional)
 
 `scripts/deploy_orgo.py` defaults to a **safe dry-run** that prints the bundle file count and target VM without modifying anything:
 
@@ -148,6 +152,8 @@ npm run dev
 python3 scripts/deploy_orgo.py          # dry-run (safe default)
 python3 scripts/deploy_orgo.py --apply  # upload services/ + hermes/ + .env and restart Supervisor
 ```
+
+On the VM, Hermes's `claude-acp` provider needs `claude-agent-acp` installed and `claude auth login` done once; the deploy re-enables `computer_use` there, since it drives Samantha's own VM.
 
 ---
 
